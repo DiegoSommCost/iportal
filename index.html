@@ -195,9 +195,34 @@
     letter-spacing:0.05em;
     display:flex; align-items:center; gap:6px;
   }
-  .status .dot{width:6px;height:6px;border-radius:50%;background:var(--cyan);}
-  .status .dot.saving{background:var(--amber);}
-  .status .dot.error{background:var(--danger);}
+  .status .dot{width:7px;height:7px;border-radius:50%;background:#34c759;}
+  .status .dot.saving{background:#f5c542;}
+  .status .dot.error{background:#ef4444;}
+
+  /* ---- Login ---- */
+  .login-wrap{min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px;}
+  .login-card{
+    width:100%; max-width:340px; display:flex; flex-direction:column; gap:8px;
+    background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:26px 24px;
+  }
+  .login-logo{font-family:var(--mono); font-weight:700; font-size:26px; margin-bottom:10px; color:var(--cyan);}
+  .login-card label{font-size:12px; color:var(--muted); margin-top:6px;}
+  .login-card input{
+    background:var(--bg); border:1px solid var(--line); color:var(--text);
+    border-radius:8px; padding:10px 12px; font-size:15px; outline:none; width:100%; box-sizing:border-box;
+  }
+  .login-card input:focus{border-color:var(--cyan);}
+  .login-card .btn{margin-top:14px; padding:10px 12px; font-size:15px;}
+  .login-card a{font-size:12px; color:var(--muted); text-align:center; margin-top:8px; cursor:pointer;}
+  .login-msg{font-size:13px; color:#ff8a80; min-height:18px; margin-top:6px; line-height:1.4;}
+  .login-msg.ok{color:#7ddc9a;}
+  .history-list{max-height:50vh; overflow:auto; margin-top:6px;}
+  .history-item{display:flex; align-items:center; gap:10px; padding:9px 0; border-bottom:1px solid var(--line); font-size:13px;}
+  .history-item:last-child{border-bottom:none;}
+  .history-item .hi-info{flex:1; min-width:0;}
+  .history-item .hi-meta{font-size:11px; color:var(--muted); font-family:var(--mono);}
+  .history-item button{font-size:11px; padding:5px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--muted); cursor:pointer;}
+  .history-item button:hover{color:var(--text); border-color:var(--muted);}
 
   /* ---- Aviso de sincronización ---- */
   #syncBanner{
@@ -506,7 +531,67 @@
   const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlobnhsaWFmZnRsdXVreHB4cXZ4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyMTk4MTIsImV4cCI6MjExMTc5NTgxMn0.BQOQ3OV2Mirykn_UIvHRxOSQlC5v8Zu5un-YDHqiB1M';
   // ======================================================================
   const STATE_URL = SUPABASE_URL + '/rest/v1/portal_state?id=eq.1';
-  const SB_HEADERS = { 'apikey': SUPABASE_KEY, 'Authorization': 'Bearer ' + SUPABASE_KEY, 'Content-Type': 'application/json' };
+
+  // ---------- Sesión (login con email + contraseña, Supabase Auth) ----------
+  const SESSION_KEY = 'iportal.session.v1';
+  let session = null;   // { access_token, refresh_token, expires_at }
+  function readStoredSession(){
+    try{ const s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); if(s && s.refresh_token) return s; }catch(e){}
+    return null;
+  }
+  function storeSession(s){
+    session = s;
+    try{ if(s) localStorage.setItem(SESSION_KEY, JSON.stringify(s)); else localStorage.removeItem(SESSION_KEY); }catch(e){}
+  }
+  function authCall(path, body, token){
+    const headers = { 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json' };
+    if(token) headers['Authorization'] = 'Bearer ' + token;
+    return fetch(SUPABASE_URL + '/auth/v1/' + path, { method: 'POST', headers, body: JSON.stringify(body || {}) });
+  }
+  function toSession(j){
+    return { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + (j.expires_in || 3600) * 1000 };
+  }
+  async function authError(res){
+    try{ const j = await res.json(); return j.msg || j.error_description || j.message || j.error || ('HTTP ' + res.status); }
+    catch(e){ return 'HTTP ' + res.status; }
+  }
+  let refreshPromise = null;
+  function refreshSession(){
+    if(refreshPromise) return refreshPromise;
+    refreshPromise = (async () => {
+      try{
+        if(!session) throw new Error('Sin sesión');
+        const res = await authCall('token?grant_type=refresh_token', { refresh_token: session.refresh_token });
+        if(!res.ok){
+          if(res.status === 400 || res.status === 401 || res.status === 403) storeSession(null);  // sesión inválida o caducada
+          throw new Error(await authError(res));
+        }
+        storeSession(toSession(await res.json()));
+      } finally { refreshPromise = null; }
+    })();
+    return refreshPromise;
+  }
+  async function authHeaders(extra){
+    if(session && session.expires_at - Date.now() < 60000){ try{ await refreshSession(); }catch(e){} }
+    const tok = session ? session.access_token : SUPABASE_KEY;
+    return Object.assign({ 'apikey': SUPABASE_KEY, 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok }, extra || {});
+  }
+  async function signIn(email, password){
+    const res = await authCall('token?grant_type=password', { email, password });
+    if(!res.ok) throw new Error(await authError(res));
+    storeSession(toSession(await res.json()));
+  }
+  async function signUp(email, password){
+    const res = await authCall('signup', { email, password });
+    if(!res.ok) throw new Error(await authError(res));
+    const j = await res.json();
+    if(j.access_token){ storeSession(toSession(j)); return true; }
+    return false;   // cuenta creada, pendiente de activación
+  }
+  async function signOut(){
+    try{ if(session) await authCall('logout', {}, session.access_token); }catch(e){}
+    storeSession(null);
+  }
 
   const FAVICON_B64 = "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";
   function injectFavicon(){
@@ -781,6 +866,13 @@
       <button type="button" id="syncRetry">Reintentar</button>`);
     document.getElementById('syncRetry').onclick = () => location.reload();
   }
+  function showSessionExpiredBanner(){
+    showBanner(`<span>⚠️ Tu sesión ha caducado. <b>Los últimos cambios no se han guardado.</b> Descarga una copia y vuelve a iniciar sesión.</span>
+      <button type="button" id="syncDl2">Descargar copia</button>
+      <button type="button" id="syncLogin">Iniciar sesión</button>`);
+    document.getElementById('syncDl2').onclick = () => { try{ exportBackup(); }catch(e){} };
+    document.getElementById('syncLogin').onclick = () => location.reload();
+  }
   function showSaveFailedBanner(detail){
     showBanner(`<span>⚠️ No se está guardando (${esc(detail)}). Reintentando automáticamente… <b>No cierres esta pestaña</b>.</span>
       <button type="button" id="syncDl">Descargar copia ahora</button>`);
@@ -804,6 +896,7 @@
 
   async function flushSave(){
     if(blocked) return;
+    if(!session){ blocked = true; setSaving(false, true, 'La sesión ha caducado.'); showSessionExpiredBanner(); return; }
     if(saving){ saveTimer = setTimeout(flushSave, 300); return; }
     saving = true;
     const seqAtStart = changeSeq;
@@ -811,10 +904,11 @@
       // Guarda SOLO si la versión en la base de datos sigue siendo la que cargamos.
       const res = await fetch(STATE_URL + '&version=eq.' + serverVersion + '&select=version', {
         method: 'PATCH',
-        headers: Object.assign({}, SB_HEADERS, { 'Prefer': 'return=representation' }),
+        headers: await authHeaders({ 'Prefer': 'return=representation' }),
         body: JSON.stringify({ data: state }),
         cache: 'no-store'
       });
+      if(res.status === 401){ try{ await refreshSession(); }catch(e){} }
       if(!res.ok) throw new Error(await httpDetail(res));
       const rows = await res.json();
       if(!Array.isArray(rows) || rows.length === 0){
@@ -841,7 +935,7 @@
   }
 
   async function fetchRemote(select){
-    const res = await fetch(STATE_URL + '&select=' + select, { headers: SB_HEADERS, cache: 'no-store' });
+    const res = await fetch(STATE_URL + '&select=' + select, { headers: await authHeaders(), cache: 'no-store' });
     if(!res.ok) throw new Error(await httpDetail(res));
     const rows = await res.json();
     if(!Array.isArray(rows) || rows.length === 0) throw new Error('Respuesta inesperada de la base de datos');
@@ -1354,6 +1448,30 @@
     }
   };
 
+  async function openHistory(){
+    openModal('<h3>Historial de versiones</h3><p class="confirm-text">Cargando…</p>');
+    try{
+      const res = await fetch(SUPABASE_URL + '/rest/v1/rpc/portal_history_list', { method: 'POST', headers: await authHeaders(), body: '{}', cache: 'no-store' });
+      if(!res.ok) throw new Error(await httpDetail(res));
+      const rows = await res.json();
+      const fmt = (iso) => new Date(iso).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' });
+      const items = rows.map(r => `
+        <div class="history-item">
+          <div class="hi-info">${esc(fmt(r.saved_at))}<div class="hi-meta">${r.links} enlaces · ${r.categories} categorías</div></div>
+          <button type="button" data-action="restore-history" data-id="${r.id}" data-label="${esc(fmt(r.saved_at))}">Restaurar</button>
+        </div>`).join('');
+      closeModal();
+      openModal(`
+        <h3>Historial de versiones</h3>
+        <p class="confirm-text">Se guarda una versión como mucho cada hora, o al instante si baja mucho el número de enlaces. Se conservan 60 días.</p>
+        <div class="history-list">${items || '<p class="confirm-text">Aún no hay versiones guardadas.</p>'}</div>
+        <div class="modal-actions"><button class="btn cancel" data-action="close-modal">Cerrar</button></div>`);
+    }catch(e){
+      closeModal();
+      openModal(`<h3>Historial</h3><p class="confirm-text">No se pudo cargar: ${esc(e.message)}</p><div class="modal-actions"><button class="btn cancel" data-action="close-modal">Cerrar</button></div>`);
+    }
+  }
+
   function exportBackup(){
     const dataStr = JSON.stringify(state, null, 2);
     const blob = new Blob([dataStr], { type: 'application/json' });
@@ -1451,6 +1569,10 @@
           <button type="button" class="btn cancel" data-action="export-backup">⬇ Descargar copia</button>
           <button type="button" class="btn cancel" data-action="import-backup">⬆ Restaurar copia</button>
         </div>
+        <div class="backup-actions" style="margin-top:8px;">
+          <button type="button" class="btn cancel" data-action="open-history">🕘 Historial</button>
+          <button type="button" class="btn cancel" data-action="sign-out">⎋ Cerrar sesión</button>
+        </div>
         <input type="file" id="backupFileInput" accept="application/json" style="display:none;" />
       </div>
       <div class="modal-actions">
@@ -1520,7 +1642,13 @@
     const searchInput = document.getElementById('searchInput');
     if(searchInput){
       searchInput.addEventListener('input', () => render());
-      searchInput.addEventListener('keydown', e => { if(e.key === 'Escape'){ searchInput.value=''; render(); } });
+      searchInput.addEventListener('keydown', e => {
+        if(e.key === 'Escape'){ searchInput.value=''; render(); }
+        else if(e.key === 'Enter' && searchInput.value.trim()){
+          const first = document.querySelector('#grid .link-row a.link-title[href]');
+          if(first){ e.preventDefault(); window.open(first.href, '_blank', 'noopener'); }
+        }
+      });
     }
 
     root.querySelectorAll('[data-action="rename-category"]').forEach(inp => {
@@ -1627,6 +1755,34 @@
       if(!cat) return;
       cat.collapsed = !cat.collapsed;
       persist(); render();
+      return;
+    }
+
+    if(e.target.closest('[data-action="sign-out"]')){
+      closeModal();
+      (async () => { await signOut(); location.reload(); })();
+      return;
+    }
+    if(e.target.closest('[data-action="open-history"]')){ openHistory(); return; }
+    const restoreHist = e.target.closest('[data-action="restore-history"]');
+    if(restoreHist){
+      const hid = restoreHist.dataset.id, label = restoreHist.dataset.label;
+      closeModal();
+      openConfirm('Se sustituirá todo por la versión del ' + label + '. Antes se descargará una copia de lo que tienes ahora.', async () => {
+        try{
+          if(blocked) throw new Error('Ahora mismo no se puede guardar (mira el aviso rojo).');
+          const res = await fetch(SUPABASE_URL + '/rest/v1/portal_history?id=eq.' + encodeURIComponent(hid) + '&select=data', { headers: await authHeaders(), cache: 'no-store' });
+          if(!res.ok) throw new Error(await httpDetail(res));
+          const rows = await res.json();
+          if(!rows.length || !rows[0].data || !Array.isArray(rows[0].data.categories)) throw new Error('No se encontró esa versión.');
+          exportBackup();
+          state = rows[0].data;
+          state.trash = state.trash || [];
+          applySettings(); persist(); render();
+        }catch(err){
+          openModal(`<h3>No se pudo restaurar</h3><p class="confirm-text">${esc(err.message)}</p><div class="modal-actions"><button class="btn cancel" data-action="close-modal">Cerrar</button></div>`);
+        }
+      }, 'Restaurar');
       return;
     }
 
@@ -1738,6 +1894,19 @@
           }
         }
       } else {
+        const normUrl = (u) => u.toLowerCase().replace(/#.*$/, '').replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+        const target = normUrl(url);
+        let dup = null;
+        for(const c of state.categories){
+          for(const l of c.links){ if(normUrl(l.url) === target){ dup = { l, where: c.name }; break; } }
+          if(dup) break;
+          for(const sc of (c.subcategories || [])){
+            for(const l of sc.links){ if(normUrl(l.url) === target){ dup = { l, where: c.name + ' › ' + sc.name }; break; } }
+            if(dup) break;
+          }
+          if(dup) break;
+        }
+        if(dup && !window.confirm('Ya tienes este enlace: «' + dup.l.title + '» (en ' + dup.where + ').\n\n¿Añadirlo de todas formas?')) return;
         targetArr.push({ id: uid(), title, url, description });
       }
       persist(); closeModal(); render();
@@ -2027,15 +2196,63 @@
     }, { passive: true });
   }
 
+  // ---------- Pantalla de acceso ----------
+  function renderLogin(msg, ok){
+    const register = location.hash === '#registro';
+    root.innerHTML = `
+      <div class="login-wrap">
+        <form class="login-card" id="loginForm">
+          <div class="login-logo">iPortal</div>
+          <label for="lg-email">Email</label>
+          <input id="lg-email" type="email" name="email" autocomplete="username" required />
+          <label for="lg-pass">Contraseña</label>
+          <input id="lg-pass" type="password" name="password" autocomplete="${register ? 'new-password' : 'current-password'}" required />
+          <div class="login-msg ${ok ? 'ok' : ''}" id="lg-msg">${msg ? esc(msg) : ''}</div>
+          <button class="btn" type="submit" id="lg-submit">${register ? 'Crear cuenta' : 'Entrar'}</button>
+          ${register ? '<a id="lg-back">Ya tengo cuenta</a>' : ''}
+        </form>
+      </div>`;
+    setTimeout(() => document.getElementById('lg-email')?.focus(), 30);
+    const back = document.getElementById('lg-back');
+    if(back) back.addEventListener('click', () => { location.hash = ''; renderLogin(); });
+    document.getElementById('loginForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const email = document.getElementById('lg-email').value.trim();
+      const pass = document.getElementById('lg-pass').value;
+      const msgEl = document.getElementById('lg-msg');
+      const btn = document.getElementById('lg-submit');
+      msgEl.classList.remove('ok');
+      if(register && pass.length < 10){ msgEl.textContent = 'La contraseña debe tener al menos 10 caracteres.'; return; }
+      btn.disabled = true; msgEl.textContent = '…';
+      try{
+        if(register){
+          const logged = await signUp(email, pass);
+          if(!logged){ location.hash = ''; renderLogin('Cuenta creada. Queda pendiente de activación.', true); return; }
+        } else {
+          await signIn(email, pass);
+        }
+        boot();
+      }catch(e){
+        btn.disabled = false;
+        msgEl.textContent = /invalid login/i.test(e.message) ? 'Email o contraseña incorrectos.' : e.message;
+      }
+    });
+  }
+
   // ---------- Init ----------
-  root.innerHTML = '<div class="empty">Cargando iPortal…</div>';
-  loadState().then((ok) => {
+  async function boot(){
+    if(!session) session = readStoredSession();
+    if(session && session.expires_at - Date.now() < 60000){ try{ await refreshSession(); }catch(e){} }
+    if(!session){ renderLogin(); return; }
+    root.innerHTML = '<div class="empty">Cargando iPortal…</div>';
+    const ok = await loadState();
     applySettings(); render(); setupBackToTop();
     if(ok && state.categories.length === 0){
       showBanner('<span>La base de datos está vacía. Abre ⚙️ → <b>Restaurar copia</b> y elige tu archivo .json de copia de seguridad.</span>');
       document.getElementById('syncBanner').style.background = '#2f6f4f';
     }
-  });
+  }
+  boot();
   window.addEventListener('resize', () => updateHeaderHeight(), { passive: true });
 })();
 </script>
